@@ -1905,11 +1905,41 @@ namespace AuraWidgets
 
         public void SyncZOrder()
         {
+            SyncZOrder(false);
+        }
+
+        public void SyncZOrder(bool force)
+        {
             if (!_isInitializedNative) return;
             DateTime now = DateTime.UtcNow;
-            if ((now - _lastZOrderSyncUtc).TotalMilliseconds < 180) return;
+            if (!force && (now - _lastZOrderSyncUtc).TotalMilliseconds < 180) return;
             _lastZOrderSyncUtc = now;
             NativeDesktop.PlaceAboveDesktop(this, _settings.IslandTopmost, null);
+        }
+
+        public void WakeAndShow()
+        {
+            if (_userHidden) SetUserHidden(false);
+            if (_hiddenForFullscreen)
+            {
+                _hiddenForFullscreen = false;
+                UpdateEffectiveVisibility();
+            }
+            RecenterOnScreen();
+            SyncZOrder(true);
+            if (!_isExpanded) ExpandIsland();
+        }
+
+        private void SchedulePostWallpaperZOrderSync()
+        {
+            SyncZOrder(true);
+            DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            t.Tick += delegate(object s, EventArgs e)
+            {
+                t.Stop();
+                SyncZOrder(true);
+            };
+            t.Start();
         }
 
         public void RecenterOnScreen()
@@ -2959,6 +2989,7 @@ namespace AuraWidgets
                     _settings.DailyWeatherWallpaper = false;
                     UpdateWallpaperButtonTooltip();
                     if (_saveSettings != null) _saveSettings();
+                    SchedulePostWallpaperZOrderSync();
                     _wallpaperMsgResetTimer.Stop();
                     _wRainBadgeText.Text = "✓ Eski duvar kağıdı yüklendi";
                     _wallpaperMsgResetTimer.Start();
@@ -3029,7 +3060,13 @@ namespace AuraWidgets
                 _wRainBadgeText.Text = "4K duvar kağıdı indiriliyor...";
 
                 WallpaperFetchResult res = await WallpaperService.Fetch4KWallpaperAsync(mood, _settings.RecentWallpaperIds);
-                if (res != null && res.Success && NativeDesktop.SetDesktopWallpaper(res.FilePath))
+                bool applied = false;
+                if (res != null && res.Success)
+                {
+                    string wpFile = res.FilePath;
+                    applied = await Task.Run(delegate() { return NativeDesktop.SetDesktopWallpaper(wpFile); });
+                }
+                if (applied)
                 {
                     _settings.LastWallpaperDate = today;
                     _settings.LastWallpaperHourKey = hourKey;
@@ -3046,6 +3083,7 @@ namespace AuraWidgets
                         }
                     }
                     if (_saveSettings != null) _saveSettings();
+                    SchedulePostWallpaperZOrderSync();
 
                     _wRainBadgeText.Text = string.Format("✓ 4K duvar kağıdı ({0})", res.Resolution);
                     _wallpaperMsgResetTimer.Start();

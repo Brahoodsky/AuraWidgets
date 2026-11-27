@@ -49,6 +49,13 @@ namespace AuraWidgets
             public int Bottom;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FILETIME
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
         private class MEMORYSTATUSEX
         {
@@ -153,6 +160,10 @@ namespace AuraWidgets
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool EmptyWorkingSet(IntPtr hProcess);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
@@ -255,6 +266,28 @@ namespace AuraWidgets
             return "(unknown)";
         }
 
+        public static bool TryGetSystemCpuTimes(out ulong idle, out ulong kernel, out ulong user)
+        {
+            idle = 0;
+            kernel = 0;
+            user = 0;
+            try
+            {
+                FILETIME ftIdle, ftKernel, ftUser;
+                if (GetSystemTimes(out ftIdle, out ftKernel, out ftUser))
+                {
+                    idle = ((ulong)ftIdle.dwHighDateTime << 32) | ftIdle.dwLowDateTime;
+                    kernel = ((ulong)ftKernel.dwHighDateTime << 32) | ftKernel.dwLowDateTime;
+                    user = ((ulong)ftUser.dwHighDateTime << 32) | ftUser.dwLowDateTime;
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
         public static void ApplyToolWindowStyle(Window window)
         {
             if (window == null) return;
@@ -294,13 +327,17 @@ namespace AuraWidgets
             while (cur != IntPtr.Zero && guard < 1000)
             {
                 guard++;
-                if (cur != hwnd && !ContainsHandle(ownWidgetHandles, cur))
+                if (cur != hwnd && !ContainsHandle(ownWidgetHandles, cur) && IsWindowVisible(cur))
                 {
                     string cls = GetWindowClassName(cur);
                     if (cls != "WorkerW" && cls != "Progman")
                     {
-                        insertAfter = cur;
-                        break;
+                        RECT cr;
+                        if (!GetWindowRect(cur, out cr) || (cr.Right - cr.Left > 0 && cr.Bottom - cr.Top > 0))
+                        {
+                            insertAfter = cur;
+                            break;
+                        }
                     }
                 }
                 cur = GetWindow(cur, GW_HWNDPREV);

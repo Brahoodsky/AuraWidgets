@@ -719,7 +719,10 @@ namespace AuraWidgets
 
     public class SystemMonitorService
     {
-        private PerformanceCounter _cpuCounter;
+        private ulong _lastIdleTime;
+        private ulong _lastKernelTime;
+        private ulong _lastUserTime;
+        private bool _hasCpuBaseline;
         private long _lastRxBytes;
         private long _lastTxBytes;
         private DateTime _lastNetTime;
@@ -727,15 +730,7 @@ namespace AuraWidgets
 
         public SystemMonitorService()
         {
-            try
-            {
-                _cpuCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total");
-                _cpuCounter.NextValue();
-            }
-            catch
-            {
-                _cpuCounter = null;
-            }
+            _hasCpuBaseline = NativeDesktop.TryGetSystemCpuTimes(out _lastIdleTime, out _lastKernelTime, out _lastUserTime);
             SampleNetworkTotals(out _lastRxBytes, out _lastTxBytes);
             _lastNetTime = DateTime.UtcNow;
             _hasNetBaseline = true;
@@ -754,16 +749,24 @@ namespace AuraWidgets
             SystemStatsSnapshot s = new SystemStatsSnapshot();
             s.CpuCores = Environment.ProcessorCount;
 
-            if (_cpuCounter != null)
+            ulong idleNow, kernelNow, userNow;
+            if (NativeDesktop.TryGetSystemCpuTimes(out idleNow, out kernelNow, out userNow))
             {
-                try
+                if (_hasCpuBaseline && idleNow >= _lastIdleTime && kernelNow >= _lastKernelTime && userNow >= _lastUserTime)
                 {
-                    s.CpuPercent = (int)Math.Round(Math.Max(0f, Math.Min(100f, _cpuCounter.NextValue())));
+                    ulong idleDiff = idleNow - _lastIdleTime;
+                    ulong kernelDiff = kernelNow - _lastKernelTime;
+                    ulong userDiff = userNow - _lastUserTime;
+                    ulong total = kernelDiff + userDiff;
+                    if (total > 0 && total >= idleDiff)
+                    {
+                        s.CpuPercent = Math.Max(0, Math.Min(100, (int)Math.Round(((total - idleDiff) * 100.0) / total)));
+                    }
                 }
-                catch
-                {
-                    s.CpuPercent = 0;
-                }
+                _lastIdleTime = idleNow;
+                _lastKernelTime = kernelNow;
+                _lastUserTime = userNow;
+                _hasCpuBaseline = true;
             }
 
             double ramTotal, ramUsed, ramFree;

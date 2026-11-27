@@ -16,7 +16,10 @@ namespace AuraWidgets
 {
     public static class Program
     {
+        private const string WakeEventName = "Local\\AuraWidgets_WakeSignal_v1";
         private static Mutex _singleInstanceMutex;
+        private static EventWaitHandle _wakeEvent;
+        private static volatile bool _wakeStop;
         private static AppSettings _settings;
         private static DynamicIslandWindow _island;
         private static NotifyIcon _trayIcon;
@@ -58,6 +61,16 @@ namespace AuraWidgets
             _singleInstanceMutex = new Mutex(true, "Local\\AuraWidgets_SingleInstance_v1", out createdNew);
             if (!createdNew)
             {
+                try
+                {
+                    using (EventWaitHandle existingWake = EventWaitHandle.OpenExisting(WakeEventName))
+                    {
+                        existingWake.Set();
+                    }
+                }
+                catch
+                {
+                }
                 return;
             }
 
@@ -82,8 +95,45 @@ namespace AuraWidgets
             _settings = SettingsStore.Load();
 
             _island = new DynamicIslandWindow(_settings, SaveSettings);
-            _island.IsPreviewRun = (previewCollapsed || previewExpanded || previewSpotify || testStability);
+            bool isPreview = (previewCollapsed || previewExpanded || previewSpotify || testStability);
+            _island.IsPreviewRun = isPreview;
             _island.Show();
+
+            if (!isPreview)
+            {
+                try
+                {
+                    _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+                    Thread wakeThread = new Thread(delegate()
+                    {
+                        while (!_wakeStop)
+                        {
+                            try
+                            {
+                                if (_wakeEvent == null || !_wakeEvent.WaitOne()) break;
+                                if (_wakeStop) break;
+                                if (app.Dispatcher != null)
+                                {
+                                    app.Dispatcher.BeginInvoke(new Action(delegate()
+                                    {
+                                        _userHidden = false;
+                                        if (_island != null) _island.WakeAndShow();
+                                    }));
+                                }
+                            }
+                            catch
+                            {
+                                break;
+                            }
+                        }
+                    });
+                    wakeThread.IsBackground = true;
+                    wakeThread.Start();
+                }
+                catch
+                {
+                }
+            }
 
             if (testStability)
             {
@@ -136,6 +186,13 @@ namespace AuraWidgets
 
             app.Exit += delegate(object s, ExitEventArgs e)
             {
+                _wakeStop = true;
+                if (_wakeEvent != null)
+                {
+                    try { _wakeEvent.Set(); } catch { }
+                    try { _wakeEvent.Dispose(); } catch { }
+                    _wakeEvent = null;
+                }
                 SaveSettings();
                 if (_trayIcon != null)
                 {
