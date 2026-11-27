@@ -33,6 +33,7 @@ namespace AuraWidgets
             bool previewSpotify = false;
             bool testStability = false;
             bool testWallpaperFetch = false;
+            bool testTools = false;
             int previewTab = 0;
             if (args != null)
             {
@@ -43,6 +44,7 @@ namespace AuraWidgets
                     else if (args[i] == "--preview-spotify") previewSpotify = true;
                     else if (args[i] == "--test-stability") testStability = true;
                     else if (args[i] == "--test-wallpaper-fetch") testWallpaperFetch = true;
+                    else if (args[i] == "--test-tools") testTools = true;
                     else if (args[i] == "--preview-tab-1") { previewExpanded = true; previewTab = 1; }
                     else if (args[i] == "--preview-tab-2") { previewExpanded = true; previewTab = 2; }
                     else if (args[i] == "--preview-tab-3") { previewExpanded = true; previewTab = 3; }
@@ -54,6 +56,11 @@ namespace AuraWidgets
             if (testWallpaperFetch)
             {
                 RunWallpaperFetchTest();
+                return;
+            }
+            if (testTools)
+            {
+                RunToolsIntegrationTest();
                 return;
             }
 
@@ -253,6 +260,69 @@ namespace AuraWidgets
             }
         }
 
+        private static void RunToolsIntegrationTest()
+        {
+            string outPath = Path.Combine(SettingsStore.SettingsDirectory, "tools_test.txt");
+            try
+            {
+                if (!Directory.Exists(SettingsStore.SettingsDirectory))
+                {
+                    Directory.CreateDirectory(SettingsStore.SettingsDirectory);
+                }
+
+                // 1. Offline Screen OCR test
+                string ocrText = "";
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(520, 120))
+                using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                using (System.Drawing.Font font = new System.Drawing.Font("Segoe UI", 26f, System.Drawing.FontStyle.Bold))
+                {
+                    g.Clear(System.Drawing.Color.White);
+                    g.DrawString("Safranbolu Hava 12", font, System.Drawing.Brushes.Black, 20, 32);
+                    ocrText = OcrService.RecognizeBitmapAsync(bmp).GetAwaiter().GetResult();
+                }
+                bool ocrOk = ocrText.IndexOf("Safranbolu", StringComparison.OrdinalIgnoreCase) >= 0 && ocrText.Contains("12");
+
+                // 2. QR Code encoder test
+                bool[,] mat = QrCodeEncoder.Encode("http://192.168.1.42:51234/abcd1234/");
+                int qrSize = mat != null ? mat.GetLength(0) : 0;
+                bool qrOk = qrSize >= 29;
+
+                // 3. Non-admin QR Bridge HTTP loopback test (GET + POST)
+                string receivedFromPhone = "";
+                bool getOk = false;
+                bool postOk = false;
+                using (QrBridgeServer srv = new QrBridgeServer())
+                {
+                    srv.SetTextPayload("Merhaba Telefon Test");
+                    srv.OnTextReceivedFromPhone = delegate(string t) { receivedFromPhone = t; };
+                    using (System.Net.Http.HttpClient hc = new System.Net.Http.HttpClient())
+                    {
+                        string localUrl = "http://127.0.0.1:" + srv.Port + "/" + srv.Token + "/";
+                        string html = hc.GetStringAsync(localUrl).GetAwaiter().GetResult();
+                        getOk = html.Contains("Merhaba Telefon Test");
+
+                        System.Net.Http.StringContent form = new System.Net.Http.StringContent("text=Merhaba+PC+Panosu", Encoding.UTF8, "application/x-www-form-urlencoded");
+                        System.Net.Http.HttpResponseMessage resp = hc.PostAsync(localUrl + "send", form).GetAwaiter().GetResult();
+                        postOk = resp.IsSuccessStatusCode && string.Equals(receivedFromPhone, "Merhaba PC Panosu", StringComparison.Ordinal);
+                    }
+                }
+
+                string report = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "AllPassed: {0}\r\nOcrOK: {1} (Text='{2}')\r\nQrOK: {3} (Matrix={4}x{4})\r\nBridgeGetOK: {5}\r\nBridgePostOK: {6} (Received='{7}')\r\n",
+                    ocrOk && qrOk && getOk && postOk,
+                    ocrOk, ocrText,
+                    qrOk, qrSize,
+                    getOk,
+                    postOk, receivedFromPhone);
+                File.WriteAllText(outPath, report, new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(outPath, "AllPassed: False\r\nError: " + ex.ToString(), new UTF8Encoding(false)); } catch { }
+            }
+        }
+
         private static void SaveSettings()
         {
             SettingsStore.Save(_settings);
@@ -429,6 +499,14 @@ namespace AuraWidgets
             wpMenu.DropDownItems.Add(restoreWpItem);
 
             menu.Items.Add(wpMenu);
+
+            ToolStripMenuItem ocrItem = new ToolStripMenuItem("Ekran Metni Kopyala (OCR — Alt+Shift+S)");
+            ocrItem.Click += delegate(object s, EventArgs e) { _island.StartScreenOcrCapture(); };
+            menu.Items.Add(ocrItem);
+
+            ToolStripMenuItem qrBridgeItem = new ToolStripMenuItem("PC ↔ Telefon QR Köprüsü");
+            qrBridgeItem.Click += delegate(object s, EventArgs e) { _island.OpenQrBridge(null); };
+            menu.Items.Add(qrBridgeItem);
 
             ToolStripMenuItem openTodoItem = new ToolStripMenuItem("Microsoft To Do'yu Aç");
             openTodoItem.Click += delegate(object s, EventArgs e) { DynamicIslandWindow.LaunchMicrosoftToDo(); };

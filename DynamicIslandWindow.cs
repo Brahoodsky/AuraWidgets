@@ -52,6 +52,10 @@ namespace AuraWidgets
         private int _activeTab;
         private int _todoFilterMode; // 0 = Günüm, 1 = Tümü, 2 = Yerel
         private DateTime _lastZOrderSyncUtc = DateTime.MinValue;
+        private const int OcrHotkeyId = 9001;
+        private QrBridgeWindow _qrWindow;
+        private bool _isCapturingOcr;
+        private HwndSource _hwndSource;
 
         public bool AllowExit { get; set; }
         public bool IsPreviewRun { get; set; }
@@ -271,6 +275,8 @@ namespace AuraWidgets
         private readonly Border _tNoteEditorBorder;
         private readonly TextBox _noteBox;
         private readonly TextBlock _notePlaceholder;
+        private readonly Button _tQrNoteBtn;
+        private readonly TextBlock _tQrNoteLbl;
         private readonly Button _tCopyNoteBtn;
         private readonly TextBlock _tCopyNoteLbl;
         private readonly Button _tClearNoteBtn;
@@ -872,8 +878,8 @@ namespace AuraWidgets
             AddOverviewShortcut(scGrid, 3, "Chrome", "Google Chrome", "\uE774", "#0284C7", delegate() { LaunchChrome(); });
             AddOverviewShortcut(scGrid, 4, "Dosya", "Dosya Gezgini", "\uE8B7", "#F59E0B", delegate() { StartProcess("explorer.exe", null); });
             AddOverviewShortcut(scGrid, 5, "Ayar", "Windows Ayarları", "\uE713", "#475569", delegate() { StartProcess("ms-settings:", null); });
-            AddOverviewShortcut(scGrid, 6, "Not", "Not Defteri", "\uE70F", "#0D9488", delegate() { StartProcess("notepad.exe", null); });
-            AddOverviewShortcut(scGrid, 7, "Ekran", "Ekran Alıntısı", "\uE722", "#8B5CF6", delegate() { StartProcess("explorer.exe", "ms-screenclip:"); });
+            AddOverviewShortcut(scGrid, 6, "QR Aktar", "PC ↔ Telefon QR Köprüsü", "\uED14", "#0D9488", delegate() { OpenQrBridge(null); });
+            AddOverviewShortcut(scGrid, 7, "OCR", "Ekran Metni Kopyala (Alt+Shift+S)", "\uE8C1", "#8B5CF6", delegate() { StartScreenOcrCapture(); });
             Grid.SetRow(scGrid, 1);
             ovScRoot.Children.Add(scGrid);
 
@@ -1537,6 +1543,13 @@ namespace AuraWidgets
             tNoteRoot.Children.Add(_tNoteEditorBorder);
 
             StackPanel noteBtnsRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            _tQrNoteLbl = new TextBlock { Text = "QR Gönder", FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+            _tQrNoteBtn = WidgetBase.CreateFlatButton(_tQrNoteLbl, 8, new Thickness(9, 3, 9, 3));
+            _tQrNoteBtn.Margin = new Thickness(0, 0, 6, 0);
+            _tQrNoteBtn.ToolTip = "Notu QR kod ile telefona aktar";
+            _tQrNoteBtn.Click += delegate(object s, RoutedEventArgs e) { OpenQrBridge(_noteBox.Text); };
+            AttachButtonHover(_tQrNoteBtn, delegate() { return _palette.ButtonBackground; }, delegate() { return _palette.ButtonHover; });
+
             _tCopyNoteLbl = new TextBlock { Text = "Kopyala", FontSize = 10.5, FontWeight = FontWeights.SemiBold };
             _tCopyNoteBtn = WidgetBase.CreateFlatButton(_tCopyNoteLbl, 8, new Thickness(9, 3, 9, 3));
             _tCopyNoteBtn.Margin = new Thickness(0, 0, 6, 0);
@@ -1565,6 +1578,7 @@ namespace AuraWidgets
             AttachButtonHover(_tCopyNoteBtn, delegate() { return _palette.ButtonBackground; }, delegate() { return _palette.ButtonHover; });
             AttachButtonHover(_tClearNoteBtn, delegate() { return _palette.ButtonBackground; }, delegate() { return _palette.ButtonHover; });
 
+            noteBtnsRow.Children.Add(_tQrNoteBtn);
             noteBtnsRow.Children.Add(_tCopyNoteBtn);
             noteBtnsRow.Children.Add(_tClearNoteBtn);
             Grid.SetRow(noteBtnsRow, 2);
@@ -1820,6 +1834,17 @@ namespace AuraWidgets
             NativeDesktop.ApplyToolWindowStyle(this);
             SyncZOrder();
 
+            IntPtr hwnd = GetHwnd();
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            if (_hwndSource != null)
+            {
+                _hwndSource.AddHook(WndProcHook);
+            }
+            if (!IsPreviewRun)
+            {
+                NativeDesktop.RegisterHotKey(hwnd, OcrHotkeyId, NativeDesktop.MOD_ALT | NativeDesktop.MOD_SHIFT, NativeDesktop.VK_S);
+            }
+
             _desktopWatcher = new NativeDesktop.DesktopForegroundWatcher(delegate()
             {
                 if (!_settings.IslandTopmost && Dispatcher != null)
@@ -1831,6 +1856,16 @@ namespace AuraWidgets
                     }));
                 }
             });
+        }
+
+        private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == NativeDesktop.WM_HOTKEY && wParam.ToInt32() == OcrHotkeyId)
+            {
+                StartScreenOcrCapture();
+                handled = true;
+            }
+            return IntPtr.Zero;
         }
 
         private void OnWindowStateChanged(object sender, EventArgs e)
@@ -1896,6 +1931,20 @@ namespace AuraWidgets
 
         private void OnWindowClosed(object sender, EventArgs e)
         {
+            if (!IsPreviewRun)
+            {
+                try { NativeDesktop.UnregisterHotKey(GetHwnd(), OcrHotkeyId); } catch { }
+            }
+            if (_hwndSource != null)
+            {
+                try { _hwndSource.RemoveHook(WndProcHook); } catch { }
+                _hwndSource = null;
+            }
+            if (_qrWindow != null)
+            {
+                try { _qrWindow.Close(); } catch { }
+                _qrWindow = null;
+            }
             if (_desktopWatcher != null)
             {
                 _desktopWatcher.Stop();
@@ -2400,8 +2449,23 @@ namespace AuraWidgets
 
             _pillVolToastIcon.Text = (muted || vol == 0) ? "\uE74F" : "\uE767";
             _pillVolToastText.Text = muted ? "Sessiz" : ("Ses %" + vol);
+            _pillVolToastTrack.Visibility = Visibility.Visible;
             double w = _pillVolToastTrack.Width > 0 ? _pillVolToastTrack.Width : 96.0;
             _pillVolToastFill.Width = (muted || vol <= 0) ? 0.0 : Math.Max(4.0, (vol / 100.0) * w);
+
+            _volumeToastTimer.Stop();
+            _volumeToastTimer.Start();
+        }
+
+        private void ShowCollapsedInfoToast(string glyph, string message)
+        {
+            _collapsedIdlePanel.Visibility = Visibility.Collapsed;
+            _collapsedMediaPanel.Visibility = Visibility.Collapsed;
+            _collapsedVolumeOverlay.Visibility = Visibility.Visible;
+
+            _pillVolToastIcon.Text = glyph;
+            _pillVolToastText.Text = message;
+            _pillVolToastTrack.Visibility = Visibility.Collapsed;
 
             _volumeToastTimer.Stop();
             _volumeToastTimer.Start();
@@ -2410,9 +2474,104 @@ namespace AuraWidgets
         private void HideCollapsedVolumeToast()
         {
             _collapsedVolumeOverlay.Visibility = Visibility.Collapsed;
+            _pillVolToastTrack.Visibility = Visibility.Visible;
             bool showMediaPill = _lastMedia != null && _lastMedia.HasMedia && _lastMedia.IsPlaying;
             _collapsedMediaPanel.Visibility = showMediaPill ? Visibility.Visible : Visibility.Collapsed;
             _collapsedIdlePanel.Visibility = showMediaPill ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        public async void StartScreenOcrCapture()
+        {
+            if (_isCapturingOcr) return;
+            _isCapturingOcr = true;
+            try
+            {
+                if (_isExpanded) CollapseIsland();
+                _islandBorder.BeginAnimation(OpacityProperty, null);
+                _islandBorder.Opacity = 0;
+                await Task.Delay(150);
+
+                System.Drawing.Rectangle bounds = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                System.Drawing.Bitmap fullScreen = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
+                using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(fullScreen))
+                {
+                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, bounds.Size);
+                }
+
+                _islandBorder.Opacity = _isExpanded ? _settings.Opacity : GetTargetCollapsedOpacity();
+
+                ScreenOcrOverlayWindow overlay = new ScreenOcrOverlayWindow(fullScreen, async delegate(System.Drawing.Bitmap crop)
+                {
+                    if (crop == null)
+                    {
+                        _isCapturingOcr = false;
+                        return;
+                    }
+                    try
+                    {
+                        string text = await OcrService.RecognizeBitmapAsync(crop);
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            Clipboard.SetText(text);
+                            ShowCollapsedInfoToast("\uE8C1", string.Format("✓ OCR kopyalandı ({0} kar.)", text.Length));
+                        }
+                        else
+                        {
+                            ShowCollapsedInfoToast("\uE8C1", "Metin bulunamadı");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        NativeDesktop.AppendErrorLog("ScreenOcrRecognize", ex);
+                        ShowCollapsedInfoToast("\uE8C1", "OCR okunamadı");
+                    }
+                    finally
+                    {
+                        try { crop.Dispose(); } catch { }
+                        _isCapturingOcr = false;
+                    }
+                });
+                overlay.Show();
+            }
+            catch (Exception ex)
+            {
+                _islandBorder.Opacity = _isExpanded ? _settings.Opacity : GetTargetCollapsedOpacity();
+                _isCapturingOcr = false;
+                NativeDesktop.AppendErrorLog("StartScreenOcrCapture", ex);
+            }
+        }
+
+        public void OpenQrBridge(string initialText)
+        {
+            try
+            {
+                if (_qrWindow != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(initialText)) _qrWindow.SetSharedText(initialText);
+                    _qrWindow.Activate();
+                    return;
+                }
+
+                _qrWindow = new QrBridgeWindow(_palette, initialText, delegate(string fromPhone)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrWhiteSpace(fromPhone))
+                        {
+                            Clipboard.SetText(fromPhone);
+                            ShowCollapsedInfoToast("\uED14", "✓ Telefondan panoya alındı");
+                        }
+                    }
+                    catch { }
+                });
+                _qrWindow.Closed += delegate(object s, EventArgs e) { _qrWindow = null; };
+                _qrWindow.Show();
+                _qrWindow.Activate();
+            }
+            catch (Exception ex)
+            {
+                NativeDesktop.AppendErrorLog("OpenQrBridge", ex);
+            }
         }
 
         private void OnIslandMouseEnter(object sender, MouseEventArgs e)
@@ -4177,6 +4336,9 @@ namespace AuraWidgets
             _noteBox.Foreground = palette.TextPrimary;
             _noteBox.CaretBrush = palette.AccentBrush;
             _notePlaceholder.Foreground = palette.TextMuted;
+            _tQrNoteBtn.Background = palette.ButtonBackground;
+            _tQrNoteBtn.BorderBrush = palette.SubCardBorder;
+            _tQrNoteLbl.Foreground = palette.AccentBrush;
             _tCopyNoteBtn.Background = palette.ButtonBackground;
             _tCopyNoteBtn.BorderBrush = palette.SubCardBorder;
             _tCopyNoteLbl.Foreground = palette.TextPrimary;

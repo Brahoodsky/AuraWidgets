@@ -37,7 +37,9 @@ $refs = @(
     (Join-Path $fx 'System.Threading.Tasks.dll'),
     (Join-Path $winmd 'Windows.Media.winmd'),
     (Join-Path $winmd 'Windows.Foundation.winmd'),
-    (Join-Path $winmd 'Windows.Storage.winmd')
+    (Join-Path $winmd 'Windows.Storage.winmd'),
+    (Join-Path $winmd 'Windows.Graphics.winmd'),
+    (Join-Path $winmd 'Windows.Globalization.winmd')
 )
 
 $csFiles = @(
@@ -46,6 +48,7 @@ $csFiles = @(
     (Join-Path $srcDir 'NativeDesktop.cs'),
     (Join-Path $srcDir 'Services.cs'),
     (Join-Path $srcDir 'WidgetBase.cs'),
+    (Join-Path $srcDir 'ToolsAndShare.cs'),
     (Join-Path $srcDir 'DynamicIslandWindow.cs'),
     (Join-Path $srcDir 'Program.cs')
 )

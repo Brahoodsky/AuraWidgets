@@ -37,6 +37,10 @@ namespace AuraWidgets
         private const int SPI_GETDESKWALLPAPER = 0x0073;
         private const int SPIF_UPDATEINIFILE = 0x01;
         private const int SPIF_SENDCHANGE = 0x02;
+        public const uint MOD_ALT = 0x0001;
+        public const uint MOD_SHIFT = 0x0004;
+        public const int WM_HOTKEY = 0x0312;
+        public const uint VK_S = 0x53;
 
         public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
@@ -171,6 +175,14 @@ namespace AuraWidgets
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SystemParametersInfo(int uAction, int uParam, StringBuilder lpvParam, int fuWinIni);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         private static IntPtr GetWindowLongPtrCompat(IntPtr hWnd, int nIndex)
         {

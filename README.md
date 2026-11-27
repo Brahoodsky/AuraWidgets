@@ -23,6 +23,11 @@ Windows 10/11 masaüstü için macOS Dynamic Island tarzında, hafif, yerel C# W
   - Microsoft Store Spotify ve tarayıcı medyaları için albüm kapağı, etkileşimli ilerleme çubuğu, Karıştır / Önceki / Oynat-Duraklat / Sonraki / Tekrarla kontrolleri
   - **Spotify Dinamik Teması:** Spotify çalarken albüm kapağının baskın renginden otomatik cam tema üretir
   - Ada üzerinde fare tekerleği ile anlık sistem ses düzeyi kontrolü
+- **Çevrimdışı Ekran OCR (`Alt + Shift + S`):**
+  - Ekrandaki herhangi bir görsel, video slaytı veya seçilemeyen PDF üzerindeki metni sürükleyip seçin; Windows yerleşik çevrimdışı OCR (`Windows.Media.Ocr`, Türkçe & İngilizce) metni okuyup panoya kopyalar ve adada bildirim gösterir.
+- **PC ↔ Telefon Anlık QR Köprüsü:**
+  - Tek tıkla (veya Hızlı Not içindeki *QR Gönder* düğmesiyle) yerel Wi-Fi üzerinde geçici güvenli HTTP sunucusu ve anında taranabilir QR kod açar.
+  - Telefon kamerasıyla okutarak PC'deki metni/notu kopyalayabilir, sürükle-bırak ile seçtiğiniz dosyayı doğrudan telefona indirebilir ve telefondan PC panosuna metin gönderebilirsiniz.
 - **Sistem İzleme & Güvenli Bakım:**
   - Canlı CPU, RAM ve Disk C: göstergeleri, ağ hızı (`↓ / ↑`), boş RAM ve çalışma süresi
   - Yönetici yetkisi gerektirmeyen güvenli RAM çalışma alanı temizliği ve `%TEMP%` önbellek temizliği
@@ -61,6 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -NoLaunch
 | `NativeDesktop.cs` | Masaüstü Z-sırası yönetimi, tam ekran algılama, Core Audio ses kontrolü, bellek/önbellek temizliği ve duvar kağıdı API'leri |
 | `ThemeManager.cs` | 4 yerleşik cam tema paleti ve Spotify albüm kapağı dinamik tema üreticisi |
 | `WidgetBase.cs` | Ortak WPF kontrolleri, dairesel göstergeler ve vektörel hava durumu ikonları |
+| `ToolsAndShare.cs` | Çevrimdışı ekran OCR (`Windows.Media.Ocr`), saf C# QR kod üretici ve yerel HTTP PC ↔ Telefon aktarım penceresi |
 | `Models.cs` | Ayarlar (`settings.json`), sürüm geçişi ve veri modelleri |
 | `build.ps1` | Sıfır dış bağımlılıklı PowerShell + `csc.exe` derleme ve kurulum betiği |
 
