@@ -1,0 +1,465 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Forms;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace AuraWidgets
+{
+    public static class Program
+    {
+        private static Mutex _singleInstanceMutex;
+        private static AppSettings _settings;
+        private static DynamicIslandWindow _island;
+        private static NotifyIcon _trayIcon;
+        private static bool _userHidden;
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            bool previewCollapsed = false;
+            bool previewExpanded = false;
+            bool previewSpotify = false;
+            bool testStability = false;
+            bool testWallpaperFetch = false;
+            int previewTab = 0;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (args[i] == "--preview-collapsed") previewCollapsed = true;
+                    else if (args[i] == "--preview-expanded") previewExpanded = true;
+                    else if (args[i] == "--preview-spotify") previewSpotify = true;
+                    else if (args[i] == "--test-stability") testStability = true;
+                    else if (args[i] == "--test-wallpaper-fetch") testWallpaperFetch = true;
+                    else if (args[i] == "--preview-tab-1") { previewExpanded = true; previewTab = 1; }
+                    else if (args[i] == "--preview-tab-2") { previewExpanded = true; previewTab = 2; }
+                    else if (args[i] == "--preview-tab-3") { previewExpanded = true; previewTab = 3; }
+                }
+            }
+
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+
+            if (testWallpaperFetch)
+            {
+                RunWallpaperFetchTest();
+                return;
+            }
+
+            bool createdNew;
+            _singleInstanceMutex = new Mutex(true, "Local\\AuraWidgets_SingleInstance_v1", out createdNew);
+            if (!createdNew)
+            {
+                return;
+            }
+
+            System.Windows.Application app = new System.Windows.Application();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            app.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
+            {
+                NativeDesktop.AppendErrorLog("DispatcherUnhandledException", e.Exception);
+                e.Handled = true;
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                NativeDesktop.AppendErrorLog("AppDomainUnhandledException", e.ExceptionObject as Exception);
+            };
+            TaskScheduler.UnobservedTaskException += delegate(object s, UnobservedTaskExceptionEventArgs e)
+            {
+                NativeDesktop.AppendErrorLog("UnobservedTaskException", e.Exception);
+                e.SetObserved();
+            };
+
+            _settings = SettingsStore.Load();
+
+            _island = new DynamicIslandWindow(_settings, SaveSettings);
+            _island.IsPreviewRun = (previewCollapsed || previewExpanded || previewSpotify || testStability);
+            _island.Show();
+
+            if (testStability)
+            {
+                app.Dispatcher.BeginInvoke(new Action(async delegate()
+                {
+                    await _island.RunSpotifyThemeStressTestAsync();
+                }), DispatcherPriority.Loaded);
+            }
+            else if (previewSpotify)
+            {
+                _island.ForcePreviewSpotify();
+            }
+            else if (previewExpanded)
+            {
+                _island.ForceExpandForPreview(previewTab);
+            }
+            else if (previewCollapsed)
+            {
+                _island.ForceCollapsedForPreview();
+            }
+
+            CreateTrayIcon(app);
+            if (!previewCollapsed && !previewExpanded && !previewSpotify && !testStability)
+            {
+                _trayIcon.ShowBalloonTip(3500, "AuraWidgets Dynamic Island", "Ada masaüstünüzün üst ortasında aktif. Üzerine gelerek genişletebilirsiniz.", ToolTipIcon.Info);
+            }
+
+            NativeDesktop.WriteStartupLog(string.Format(
+                "Started: {0:yyyy-MM-dd HH:mm:ss}\r\nMode: DynamicIslandV5\r\nDesktop: {1}\r\nCity: {2}\r\nTheme: {3}\r\nDesktopOnly: {4}\r\nSpotifyDynamicTheme: {5}\r\nDailyWeatherWallpaper: {6}\r\nWallpaperMode: {7}\r\n",
+                DateTime.Now,
+                NativeDesktop.GetCurrentDesktopName(),
+                _settings.CityName,
+                _settings.Theme,
+                !_settings.IslandTopmost,
+                _settings.SpotifyDynamicTheme,
+                _settings.DailyWeatherWallpaper,
+                _settings.WallpaperScheduleMode));
+
+            SystemEvents.DisplaySettingsChanged += delegate(object s, EventArgs e)
+            {
+                if (app.Dispatcher != null)
+                {
+                    app.Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        _island.RecenterOnScreen();
+                        _island.SyncZOrder();
+                    }));
+                }
+            };
+
+            app.Exit += delegate(object s, ExitEventArgs e)
+            {
+                SaveSettings();
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+                if (_singleInstanceMutex != null)
+                {
+                    try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+                    _singleInstanceMutex.Dispose();
+                    _singleInstanceMutex = null;
+                }
+            };
+
+            app.Run();
+        }
+
+        private static void RunWallpaperFetchTest()
+        {
+            string outPath = Path.Combine(SettingsStore.SettingsDirectory, "wallpaper_test.txt");
+            try
+            {
+                if (!Directory.Exists(SettingsStore.SettingsDirectory))
+                {
+                    Directory.CreateDirectory(SettingsStore.SettingsDirectory);
+                }
+
+                WeatherSnapshot snap = WeatherService.FetchWeatherAsync(41.25083, 32.69417, "Safranbolu").GetAwaiter().GetResult();
+                string mood = WallpaperService.ResolveMood(snap);
+                WallpaperFetchResult wp = WallpaperService.Fetch4KWallpaperAsync(mood, new List<string>()).GetAwaiter().GetResult();
+                double sizeMb = 0;
+                if (wp != null && !string.IsNullOrEmpty(wp.FilePath) && File.Exists(wp.FilePath))
+                {
+                    sizeMb = new FileInfo(wp.FilePath).Length / (1024.0 * 1024.0);
+                }
+
+                string report = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Success: {0}\r\nCategory: {1}\r\nResolution: {2}\r\nFileSizeMB: {3:F2}\r\nFilePath: {4}\r\nErrorMessage: {5}\r\n",
+                    wp != null && wp.Success,
+                    wp != null ? wp.Category : mood,
+                    wp != null ? (wp.Resolution ?? "") : "",
+                    sizeMb,
+                    wp != null ? (wp.FilePath ?? "") : "",
+                    wp != null ? (wp.ErrorMessage ?? "") : "null result");
+                File.WriteAllText(outPath, report, new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    File.WriteAllText(outPath, "Success: False\r\nErrorMessage: " + ex.ToString(), new UTF8Encoding(false));
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static void SaveSettings()
+        {
+            SettingsStore.Save(_settings);
+        }
+
+        private static void CreateTrayIcon(System.Windows.Application app)
+        {
+            _trayIcon = new NotifyIcon();
+            _trayIcon.Icon = TrayIconFactory.CreateIcon();
+            _trayIcon.Text = "AuraWidgets — Dynamic Island";
+            _trayIcon.Visible = true;
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+
+            ToolStripMenuItem headerItem = new ToolStripMenuItem("AuraWidgets — Dynamic Island");
+            headerItem.Enabled = false;
+            menu.Items.Add(headerItem);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem showHideItem = new ToolStripMenuItem("Adayı Göster");
+            showHideItem.Click += delegate(object s, EventArgs e)
+            {
+                _userHidden = !_userHidden;
+                _island.SetUserHidden(_userHidden);
+            };
+            menu.Items.Add(showHideItem);
+
+            ToolStripMenuItem pinItem = new ToolStripMenuItem("Genişlet / Sabitle");
+            pinItem.Click += delegate(object s, EventArgs e)
+            {
+                if (_userHidden)
+                {
+                    _userHidden = false;
+                    _island.SetUserHidden(false);
+                }
+                _island.SetPinned(!_settings.IslandPinned);
+            };
+            menu.Items.Add(pinItem);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem themeMenu = new ToolStripMenuItem("Tema");
+            string[] themeKeys = ThemeManager.GetThemeKeys();
+            List<ToolStripMenuItem> themeItems = new List<ToolStripMenuItem>();
+            for (int i = 0; i < themeKeys.Length; i++)
+            {
+                string key = themeKeys[i];
+                ThemePalette pal = ThemeManager.GetPalette(key);
+                ToolStripMenuItem item = new ToolStripMenuItem(pal.DisplayName);
+                item.Tag = key;
+                item.Click += delegate(object s, EventArgs e)
+                {
+                    _island.SetBaseTheme(key);
+                    SaveSettings();
+                };
+                themeItems.Add(item);
+                themeMenu.DropDownItems.Add(item);
+            }
+            menu.Items.Add(themeMenu);
+
+            ToolStripMenuItem spotifyDynItem = new ToolStripMenuItem("Spotify Çalarken Dinamik Tema");
+            spotifyDynItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetSpotifyDynamicTheme(!_settings.SpotifyDynamicTheme);
+                SaveSettings();
+            };
+            menu.Items.Add(spotifyDynItem);
+
+            ToolStripMenuItem opacityMenu = new ToolStripMenuItem("Saydamlık");
+            double[] opacityVals = new double[] { 1.0, 0.96, 0.88, 0.78 };
+            string[] opacityLabels = new string[] { "%100 (Opak)", "%96 (Önerilen)", "%88 (Yarı Saydam)", "%78 (Hafif Cam)" };
+            List<ToolStripMenuItem> opacityItems = new List<ToolStripMenuItem>();
+            for (int i = 0; i < opacityVals.Length; i++)
+            {
+                double val = opacityVals[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(opacityLabels[i]);
+                item.Tag = val;
+                item.Click += delegate(object s, EventArgs e)
+                {
+                    _island.SetIslandOpacity(val);
+                    SaveSettings();
+                };
+                opacityItems.Add(item);
+                opacityMenu.DropDownItems.Add(item);
+            }
+            menu.Items.Add(opacityMenu);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem desktopOnlyItem = new ToolStripMenuItem("Sadece Masaüstünde Göster");
+            desktopOnlyItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetTopmostMode(false);
+                SaveSettings();
+            };
+            menu.Items.Add(desktopOnlyItem);
+
+            ToolStripMenuItem topmostItem = new ToolStripMenuItem("Her Zaman Üstte");
+            topmostItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetTopmostMode(true);
+                SaveSettings();
+            };
+            menu.Items.Add(topmostItem);
+
+            ToolStripMenuItem fsHideItem = new ToolStripMenuItem("Tam Ekranda Otomatik Gizle");
+            fsHideItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetAutoHideFullscreen(!_settings.AutoHideFullscreen);
+                SaveSettings();
+            };
+            menu.Items.Add(fsHideItem);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem refreshWeatherItem = new ToolStripMenuItem("Hava Durumunu Yenile");
+            refreshWeatherItem.Click += delegate(object s, EventArgs e)
+            {
+                app.Dispatcher.BeginInvoke(new Action(async delegate()
+                {
+                    await _island.RefreshWeatherAsync(false);
+                }));
+            };
+            menu.Items.Add(refreshWeatherItem);
+
+            ToolStripMenuItem wpMenu = new ToolStripMenuItem("4K Hava Duvar Kağıdı");
+
+            ToolStripMenuItem wpAutoItem = new ToolStripMenuItem("Otomatik Değiştir");
+            wpAutoItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetDailyWeatherWallpaper(!_settings.DailyWeatherWallpaper);
+                SaveSettings();
+            };
+            wpMenu.DropDownItems.Add(wpAutoItem);
+            wpMenu.DropDownItems.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem wpHourlyItem = new ToolStripMenuItem("Saatlik (Hava + Gün Vakti)");
+            wpHourlyItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetWallpaperScheduleMode("Hourly");
+                SaveSettings();
+            };
+            wpMenu.DropDownItems.Add(wpHourlyItem);
+
+            ToolStripMenuItem wpWeatherChangeItem = new ToolStripMenuItem("Hava Değiştikçe");
+            wpWeatherChangeItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetWallpaperScheduleMode("WeatherChange");
+                SaveSettings();
+            };
+            wpMenu.DropDownItems.Add(wpWeatherChangeItem);
+
+            ToolStripMenuItem wpDailyItem = new ToolStripMenuItem("Günlük (Günde 1 Kez)");
+            wpDailyItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetWallpaperScheduleMode("Daily");
+                SaveSettings();
+            };
+            wpMenu.DropDownItems.Add(wpDailyItem);
+            wpMenu.DropDownItems.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem applyWpNowItem = new ToolStripMenuItem("Şimdi Yeni 4K Duvar Kağıdı Uygula");
+            applyWpNowItem.Click += delegate(object s, EventArgs e)
+            {
+                app.Dispatcher.BeginInvoke(new Action(async delegate()
+                {
+                    await _island.ApplyWeatherWallpaperAsync(null, true);
+                }));
+            };
+            wpMenu.DropDownItems.Add(applyWpNowItem);
+
+            ToolStripMenuItem restoreWpItem = new ToolStripMenuItem("Eski Duvar Kağıdına Dön");
+            restoreWpItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.RestoreOriginalWallpaper();
+            };
+            wpMenu.DropDownItems.Add(restoreWpItem);
+
+            menu.Items.Add(wpMenu);
+
+            ToolStripMenuItem openTodoItem = new ToolStripMenuItem("Microsoft To Do'yu Aç");
+            openTodoItem.Click += delegate(object s, EventArgs e) { DynamicIslandWindow.LaunchMicrosoftToDo(); };
+            menu.Items.Add(openTodoItem);
+
+            ToolStripMenuItem refreshTodoItem = new ToolStripMenuItem("Microsoft To Do Yenile");
+            refreshTodoItem.Click += delegate(object s, EventArgs e)
+            {
+                app.Dispatcher.BeginInvoke(new Action(async delegate()
+                {
+                    await _island.SyncMicrosoftToDoAsync(true);
+                }));
+            };
+            menu.Items.Add(refreshTodoItem);
+
+            ToolStripMenuItem optNowItem = new ToolStripMenuItem("Hızlı Sistem Optimizasyonu");
+            optNowItem.Click += delegate(object s, EventArgs e)
+            {
+                app.Dispatcher.BeginInvoke(new Action(async delegate()
+                {
+                    if (_userHidden)
+                    {
+                        _userHidden = false;
+                        _island.SetUserHidden(false);
+                    }
+                    _island.ExpandToTab(2);
+                    await _island.TriggerOptimizeAllAsync();
+                }));
+            };
+            menu.Items.Add(optNowItem);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem autoStartItem = new ToolStripMenuItem("Windows ile Başlat");
+            autoStartItem.Click += delegate(object s, EventArgs e)
+            {
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                bool current = AutoStartManager.IsEnabled();
+                AutoStartManager.SetEnabled(!current, exePath);
+            };
+            menu.Items.Add(autoStartItem);
+
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("Çıkış");
+            exitItem.Click += delegate(object s, EventArgs e)
+            {
+                if (_island != null) _island.AllowExit = true;
+                app.Shutdown();
+            };
+            menu.Items.Add(exitItem);
+
+            menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                showHideItem.Checked = !_userHidden;
+                pinItem.Checked = _settings.IslandPinned;
+                spotifyDynItem.Checked = _settings.SpotifyDynamicTheme;
+                wpAutoItem.Checked = _settings.DailyWeatherWallpaper;
+                string wpMode = string.IsNullOrWhiteSpace(_settings.WallpaperScheduleMode) ? "Hourly" : _settings.WallpaperScheduleMode;
+                wpHourlyItem.Checked = _settings.DailyWeatherWallpaper && string.Equals(wpMode, "Hourly", StringComparison.Ordinal);
+                wpWeatherChangeItem.Checked = _settings.DailyWeatherWallpaper && string.Equals(wpMode, "WeatherChange", StringComparison.Ordinal);
+                wpDailyItem.Checked = _settings.DailyWeatherWallpaper && string.Equals(wpMode, "Daily", StringComparison.Ordinal);
+                restoreWpItem.Enabled = !string.IsNullOrWhiteSpace(_settings.OriginalWallpaperPath) && File.Exists(_settings.OriginalWallpaperPath);
+                desktopOnlyItem.Checked = !_settings.IslandTopmost;
+                topmostItem.Checked = _settings.IslandTopmost;
+                fsHideItem.Checked = _settings.AutoHideFullscreen;
+                autoStartItem.Checked = AutoStartManager.IsEnabled();
+
+                for (int i = 0; i < themeItems.Count; i++)
+                {
+                    string k = themeItems[i].Tag as string;
+                    themeItems[i].Checked = string.Equals(k, _settings.Theme, StringComparison.OrdinalIgnoreCase);
+                }
+
+                for (int i = 0; i < opacityItems.Count; i++)
+                {
+                    double v = (double)opacityItems[i].Tag;
+                    opacityItems[i].Checked = Math.Abs(v - _settings.Opacity) < 0.02;
+                }
+            };
+
+            _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.DoubleClick += delegate(object s, EventArgs e)
+            {
+                if (_userHidden)
+                {
+                    _userHidden = false;
+                    _island.SetUserHidden(false);
+                }
+                _island.SetPinned(!_settings.IslandPinned);
+            };
+        }
+    }
+}
