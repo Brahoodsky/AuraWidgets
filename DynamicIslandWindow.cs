@@ -1853,9 +1853,16 @@ namespace AuraWidgets
                 SyncZOrder();
                 SyncVolumeFromSystem();
                 await RefreshStatsAsync();
-                await SyncMicrosoftToDoAsync(true);
+                if (IsPreviewRun)
+                {
+                    LoadPrivacySafePreviewData();
+                }
+                else
+                {
+                    await SyncMicrosoftToDoAsync(true);
+                }
                 await RefreshWeatherAsync(string.IsNullOrWhiteSpace(_settings.CityName));
-                if (!_previewSpotifyMode)
+                if (!_previewSpotifyMode && !IsPreviewRun)
                 {
                     await PollMediaAsync();
                 }
@@ -1864,6 +1871,22 @@ namespace AuraWidgets
             {
                 NativeDesktop.AppendErrorLog("OnWindowLoaded", ex);
             }
+        }
+
+        private void LoadPrivacySafePreviewData()
+        {
+            MsTodoSyncResult sample = new MsTodoSyncResult();
+            sample.Available = true;
+            sample.SyncedAt = DateTime.Now;
+            sample.Tasks.Add(new MsTodoTask { LocalId = "preview1", Subject = "Günlük planı gözden geçir", FolderName = "Görevler", IsMyDay = true, IsImportant = true });
+            sample.Tasks.Add(new MsTodoTask { LocalId = "preview2", Subject = "Kısa bir mola ver", FolderName = "Görevler", IsMyDay = true });
+            _msTodoResult = sample;
+
+            _suppressNoteEvent = true;
+            _noteBox.Text = "";
+            _suppressNoteEvent = false;
+            UpdateNotePlaceholderAndCount();
+            RebuildTodos();
         }
 
         private void OnWindowClosed(object sender, EventArgs e)
@@ -3164,7 +3187,7 @@ namespace AuraWidgets
 
         private async Task PollMediaAsync()
         {
-            if (_previewSpotifyMode || _isPollingMedia || _userHidden || _hiddenForFullscreen) return;
+            if (IsPreviewRun || _previewSpotifyMode || _isPollingMedia || _userHidden || _hiddenForFullscreen) return;
             _isPollingMedia = true;
             try
             {
@@ -3344,7 +3367,7 @@ namespace AuraWidgets
 
         public async Task SyncMicrosoftToDoAsync(bool forceReload)
         {
-            if (_isSyncingTodo) return;
+            if (IsPreviewRun || _isSyncingTodo) return;
             _isSyncingTodo = true;
             try
             {
