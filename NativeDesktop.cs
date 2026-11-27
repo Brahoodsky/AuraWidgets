@@ -245,6 +245,29 @@ namespace AuraWidgets
             }
         }
 
+        public static bool IsScreenRectCoveredByForeground(IntPtr ownHwnd, int left, int top, int right, int bottom)
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == ownHwnd || !IsWindowVisible(fg)) return false;
+
+                string cls = GetWindowClassName(fg);
+                if (cls == "Progman" || cls == "WorkerW" || cls == "SHELLDLL_DefView" || cls == "Shell_TrayWnd")
+                {
+                    return false;
+                }
+
+                RECT r;
+                if (!GetWindowRect(fg, out r)) return false;
+                return r.Left <= left && r.Top <= top && r.Right >= right && r.Bottom >= bottom;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static string GetCurrentDesktopName()
         {
             try

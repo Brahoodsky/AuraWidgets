@@ -44,6 +44,7 @@ namespace AuraWidgets
         private bool _isExpanded;
         private bool _isInitializedNative;
         private bool _hiddenForFullscreen;
+        private bool _isOccludedByApp;
         private bool _userHidden;
         private bool _previewSpotifyMode;
         private bool _isCapturingStats;
@@ -1620,7 +1621,7 @@ namespace AuraWidgets
                 }
             };
 
-            _eqTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+            _eqTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) };
             _eqTimer.Tick += delegate(object s, EventArgs e) { AnimateEqualizerBars(); };
 
             _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
@@ -1687,7 +1688,11 @@ namespace AuraWidgets
             _todoSyncTimer.Start();
 
             _fullscreenTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _fullscreenTimer.Tick += delegate(object s, EventArgs e) { CheckFullscreenAutoHide(); };
+            _fullscreenTimer.Tick += delegate(object s, EventArgs e)
+            {
+                CheckFullscreenAutoHide();
+                UpdateOcclusionState();
+            };
             _fullscreenTimer.Start();
 
             _noteSaveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
@@ -1919,6 +1924,7 @@ namespace AuraWidgets
 
         public void WakeAndShow()
         {
+            _isOccludedByApp = false;
             if (_userHidden) SetUserHidden(false);
             if (_hiddenForFullscreen)
             {
@@ -2221,6 +2227,39 @@ namespace AuraWidgets
             }
         }
 
+        private void UpdateOcclusionState()
+        {
+            if (_settings.IslandTopmost || _isExpanded || IsPreviewRun || _userHidden || _hiddenForFullscreen)
+            {
+                _isOccludedByApp = false;
+                return;
+            }
+
+            double pillW = _islandBorder.Width > 0 ? _islandBorder.Width : CollapsedIdleWidth;
+            int pillLeft = (int)Math.Round(Left + (HostWidth - pillW) / 2.0);
+            int pillTop = 8;
+            int pillRight = pillLeft + (int)Math.Round(pillW);
+            int pillBottom = 48;
+
+            bool occluded = NativeDesktop.IsScreenRectCoveredByForeground(GetHwnd(), pillLeft, pillTop, pillRight, pillBottom);
+            if (occluded == _isOccludedByApp) return;
+
+            _isOccludedByApp = occluded;
+            if (occluded)
+            {
+                if (_eqTimer.IsEnabled) _eqTimer.Stop();
+            }
+            else
+            {
+                if (_lastMedia != null && _lastMedia.HasMedia && _lastMedia.IsPlaying && IsVisible && !_eqTimer.IsEnabled)
+                {
+                    _eqTimer.Start();
+                }
+                FireAndForget(RefreshStatsAsync(), "ResumeStats");
+                FireAndForget(PollMediaAsync(), "ResumeMedia");
+            }
+        }
+
         private void UpdateEffectiveVisibility()
         {
             bool shouldShow = !_userHidden && !_hiddenForFullscreen;
@@ -2409,6 +2448,7 @@ namespace AuraWidgets
         {
             if (_isExpanded) return;
             _isExpanded = true;
+            _isOccludedByApp = false;
             if (_eqTimer.IsEnabled) _eqTimer.Stop();
             if (_volumeToastTimer.IsEnabled) _volumeToastTimer.Stop();
             HideCollapsedVolumeToast();
@@ -2470,7 +2510,7 @@ namespace AuraWidgets
                 {
                     _islandBorder.CornerRadius = new CornerRadius(20);
                     _islandHaloBorder.CornerRadius = new CornerRadius(21.5);
-                    if (_lastMedia != null && _lastMedia.HasMedia && _lastMedia.IsPlaying && !_eqTimer.IsEnabled)
+                    if (!_isOccludedByApp && _lastMedia != null && _lastMedia.HasMedia && _lastMedia.IsPlaying && !_eqTimer.IsEnabled)
                     {
                         _eqTimer.Start();
                     }
@@ -2648,7 +2688,7 @@ namespace AuraWidgets
 
         private async Task RefreshStatsAsync()
         {
-            if (_isCapturingStats || _userHidden || _hiddenForFullscreen) return;
+            if (_isCapturingStats || _userHidden || _hiddenForFullscreen || (_isOccludedByApp && !_isExpanded)) return;
             _isCapturingStats = true;
             try
             {
@@ -3225,7 +3265,7 @@ namespace AuraWidgets
 
         private async Task PollMediaAsync()
         {
-            if (IsPreviewRun || _previewSpotifyMode || _isPollingMedia || _userHidden || _hiddenForFullscreen) return;
+            if (IsPreviewRun || _previewSpotifyMode || _isPollingMedia || _userHidden || _hiddenForFullscreen || (_isOccludedByApp && !_isExpanded)) return;
             _isPollingMedia = true;
             try
             {
@@ -3283,7 +3323,7 @@ namespace AuraWidgets
                 {
                     if (_collapsedIdlePanel.Visibility != Visibility.Collapsed) _collapsedIdlePanel.Visibility = Visibility.Collapsed;
                     if (_collapsedMediaPanel.Visibility != Visibility.Visible) _collapsedMediaPanel.Visibility = Visibility.Visible;
-                    if (!_isExpanded && IsVisible && !_eqTimer.IsEnabled) _eqTimer.Start();
+                    if (!_isExpanded && !_isOccludedByApp && IsVisible && !_eqTimer.IsEnabled) _eqTimer.Start();
                 }
                 else
                 {
