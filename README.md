@@ -23,6 +23,10 @@ Windows 10/11 masaüstü için macOS Dynamic Island tarzında, hafif, yerel C# W
   - Microsoft Store Spotify ve tarayıcı medyaları için albüm kapağı, etkileşimli ilerleme çubuğu, Karıştır / Önceki / Oynat-Duraklat / Sonraki / Tekrarla kontrolleri
   - **Spotify Dinamik Teması:** Spotify çalarken albüm kapağının baskın renginden otomatik cam tema üretir
   - Ada üzerinde fare tekerleği ile anlık sistem ses düzeyi kontrolü
+- **Aura Asistan (`Alt + Shift + A` / `"Hey Google"` & `"Hey Aura"`):**
+  - Sesli uyandırma veya `Alt + Shift + A` kısayolu / Hızlı Başlatıcı'daki **Asistan** düğmesiyle açılır.
+  - **İzinli Ekran Tarama:** Onay verdiğinizde (veya *Ekran Taraması* açıkken) aktif ekranı bellekte tarar (`Windows.Media.Ocr` + görsel JPEG), *"ekranda ne var?"* ve açık pencere/hata sorularınızı yanıtlar.
+  - **Windows Komut Yürütme & Türkçe Sesli Yanıt:** Ses düzeyi, medya, uygulama başlatma, Google/YouTube arama, OCR, QR köprüsü, hızlı not ve sistem optimizasyonu komutlarını yürütür; `Microsoft Tolga (tr-TR)` ile sesli yanıt verir.
 - **Çevrimdışı Ekran OCR (`Alt + Shift + S`):**
   - Ekrandaki herhangi bir görsel, video slaytı veya seçilemeyen PDF üzerindeki metni sürükleyip seçin; Windows yerleşik çevrimdışı OCR (`Windows.Media.Ocr`, Türkçe & İngilizce) metni okuyup panoya kopyalar ve adada bildirim gösterir.
 - **PC ↔ Telefon Anlık QR Köprüsü:**
@@ -67,6 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -NoLaunch
 | `ThemeManager.cs` | 4 yerleşik cam tema paleti ve Spotify albüm kapağı dinamik tema üreticisi |
 | `WidgetBase.cs` | Ortak WPF kontrolleri, dairesel göstergeler ve vektörel hava durumu ikonları |
 | `ToolsAndShare.cs` | Çevrimdışı ekran OCR (`Windows.Media.Ocr`), saf C# QR kod üretici ve yerel HTTP PC ↔ Telefon aktarım penceresi |
+| `Assistant.cs` | Sesli komut dinleyici (`Hey Google` / `Hey Aura`), Türkçe sesli yanıt (`tr-TR`), izinli ekran tarama ve AI Asistan penceresi |
 | `Models.cs` | Ayarlar (`settings.json`), sürüm geçişi ve veri modelleri |
 | `build.ps1` | Sıfır dış bağımlılıklı PowerShell + `csc.exe` derleme ve kurulum betiği |
 

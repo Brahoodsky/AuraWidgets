@@ -34,6 +34,7 @@ namespace AuraWidgets
             bool testStability = false;
             bool testWallpaperFetch = false;
             bool testTools = false;
+            bool testAssistant = false;
             int previewTab = 0;
             if (args != null)
             {
@@ -45,6 +46,7 @@ namespace AuraWidgets
                     else if (args[i] == "--test-stability") testStability = true;
                     else if (args[i] == "--test-wallpaper-fetch") testWallpaperFetch = true;
                     else if (args[i] == "--test-tools") testTools = true;
+                    else if (args[i] == "--test-assistant") testAssistant = true;
                     else if (args[i] == "--preview-tab-1") { previewExpanded = true; previewTab = 1; }
                     else if (args[i] == "--preview-tab-2") { previewExpanded = true; previewTab = 2; }
                     else if (args[i] == "--preview-tab-3") { previewExpanded = true; previewTab = 3; }
@@ -61,6 +63,11 @@ namespace AuraWidgets
             if (testTools)
             {
                 RunToolsIntegrationTest();
+                return;
+            }
+            if (testAssistant)
+            {
+                RunAssistantIntegrationTest();
                 return;
             }
 
@@ -323,6 +330,82 @@ namespace AuraWidgets
             }
         }
 
+        private static void RunAssistantIntegrationTest()
+        {
+            string outPath = Path.Combine(SettingsStore.SettingsDirectory, "assistant_test.txt");
+            try
+            {
+                if (!Directory.Exists(SettingsStore.SettingsDirectory))
+                {
+                    Directory.CreateDirectory(SettingsStore.SettingsDirectory);
+                }
+
+                // 1. WinRT Turkish TTS synthesis test
+                byte[] wav = TurkishTtsService.SynthesizeToWavBytesAsync("Merhaba, ekran taramaya hazırım.").GetAwaiter().GetResult();
+                bool ttsOk = wav != null && wav.Length > 1000 && wav[0] == (byte)'R' && wav[1] == (byte)'I' && wav[2] == (byte)'F' && wav[3] == (byte)'F';
+
+                // 2. Wake-word command parser test
+                string wakeCmd;
+                bool wakeOk = WakeWordListener.TryExtractWakeCommand("Hey Google ekranda ne var?", out wakeCmd)
+                              && string.Equals(wakeCmd, "ekranda ne var", StringComparison.OrdinalIgnoreCase);
+
+                // 3. Consent prompt detection & in-memory screen payload pipeline test
+                bool screenCueOk = AssistantAiClient.NeedsScreenPermissionPrompt("ekranıma bak bu hatayı çöz");
+                ScreenCapturePayload cap = null;
+                string captureMode = "RealDesktop";
+                try
+                {
+                    cap = AssistantAiClient.CaptureScreenAsync(1280).GetAwaiter().GetResult();
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    captureMode = "SandboxBitmapFallback";
+                    using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(1600, 900))
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    using (System.Drawing.Font font = new System.Drawing.Font("Segoe UI", 30f, System.Drawing.FontStyle.Bold))
+                    {
+                        g.Clear(System.Drawing.Color.White);
+                        g.DrawString("Aura Asistan Ekran Testi", font, System.Drawing.Brushes.Black, 80, 120);
+                        cap = AssistantAiClient.CaptureBitmapToPayloadAsync(bmp, 1280).GetAwaiter().GetResult();
+                    }
+                }
+                bool captureOk = cap != null && cap.JpegBytes != null && cap.JpegBytes.Length > 1024
+                                 && cap.JpegBytes[0] == 0xFF && cap.JpegBytes[1] == 0xD8
+                                 && cap.OcrText != null && cap.OcrText.Length > 0;
+
+                // 4. Local & AI action tag execution tests
+                string noted = "";
+                AssistantCommandContext ctx = new AssistantCommandContext
+                {
+                    AppendQuickNote = delegate(string t) { noted = t; },
+                    GetWeatherSummary = delegate() { return "Safranbolu 12°C, Açık"; }
+                };
+                string localRes = AssistantCommandExecutor.TryExecuteLocalCommandAsync("hava durumu nasıl", ctx).GetAwaiter().GetResult();
+                string tagRes = AssistantCommandExecutor.ExecuteAiActionTagAsync("NOTE|Test notu", ctx).GetAwaiter().GetResult();
+                bool cmdOk = localRes != null && localRes.Contains("Safranbolu") && string.Equals(noted, "Test notu", StringComparison.Ordinal) && !string.IsNullOrEmpty(tagRes);
+
+                // 5. Python STT availability check
+                bool sttPyOk = SpeechToTextService.IsPythonAvailable();
+
+                bool allOk = ttsOk && wakeOk && screenCueOk && captureOk && cmdOk && sttPyOk;
+                string report = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "AllPassed: {0}\r\nTtsOK: {1} (Bytes={2})\r\nWakeOK: {3} (Cmd='{4}')\r\nScreenCueOK: {5}\r\nCaptureOK: {6} (Mode={7}, JpegBytes={8}, Size={9}x{10}, OcrLen={11})\r\nCmdOK: {12}\r\nPythonSttOK: {13}\r\n",
+                    allOk,
+                    ttsOk, wav != null ? wav.Length : 0,
+                    wakeOk, wakeCmd,
+                    screenCueOk,
+                    captureOk, captureMode, cap != null && cap.JpegBytes != null ? cap.JpegBytes.Length : 0, cap != null ? cap.Width : 0, cap != null ? cap.Height : 0, cap != null && cap.OcrText != null ? cap.OcrText.Length : 0,
+                    cmdOk,
+                    sttPyOk);
+                File.WriteAllText(outPath, report, new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(outPath, "AllPassed: False\r\nError: " + ex.ToString(), new UTF8Encoding(false)); } catch { }
+            }
+        }
+
         private static void SaveSettings()
         {
             SettingsStore.Save(_settings);
@@ -500,6 +583,18 @@ namespace AuraWidgets
 
             menu.Items.Add(wpMenu);
 
+            ToolStripMenuItem assistantItem = new ToolStripMenuItem("Aura Asistan (Sesli & Ekran — Alt+Shift+A)");
+            assistantItem.Click += delegate(object s, EventArgs e) { _island.OpenAssistant(false, null); };
+            menu.Items.Add(assistantItem);
+
+            ToolStripMenuItem wakeWordItem = new ToolStripMenuItem("\"Hey Google / Hey Aura\" Dinleme");
+            wakeWordItem.Click += delegate(object s, EventArgs e)
+            {
+                _island.SetWakeWordEnabled(!_settings.AssistantWakeWordEnabled);
+                SaveSettings();
+            };
+            menu.Items.Add(wakeWordItem);
+
             ToolStripMenuItem ocrItem = new ToolStripMenuItem("Ekran Metni Kopyala (OCR — Alt+Shift+S)");
             ocrItem.Click += delegate(object s, EventArgs e) { _island.StartScreenOcrCapture(); };
             menu.Items.Add(ocrItem);
@@ -570,6 +665,7 @@ namespace AuraWidgets
                 desktopOnlyItem.Checked = !_settings.IslandTopmost;
                 topmostItem.Checked = _settings.IslandTopmost;
                 fsHideItem.Checked = _settings.AutoHideFullscreen;
+                wakeWordItem.Checked = _settings.AssistantWakeWordEnabled;
                 autoStartItem.Checked = AutoStartManager.IsEnabled();
 
                 for (int i = 0; i < themeItems.Count; i++)

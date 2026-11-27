@@ -49,6 +49,7 @@ $csFiles = @(
     (Join-Path $srcDir 'Services.cs'),
     (Join-Path $srcDir 'WidgetBase.cs'),
     (Join-Path $srcDir 'ToolsAndShare.cs'),
+    (Join-Path $srcDir 'Assistant.cs'),
     (Join-Path $srcDir 'DynamicIslandWindow.cs'),
     (Join-Path $srcDir 'Program.cs')
 )

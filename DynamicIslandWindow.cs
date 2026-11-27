@@ -53,7 +53,10 @@ namespace AuraWidgets
         private int _todoFilterMode; // 0 = Günüm, 1 = Tümü, 2 = Yerel
         private DateTime _lastZOrderSyncUtc = DateTime.MinValue;
         private const int OcrHotkeyId = 9001;
+        private const int AssistantHotkeyId = 9002;
         private QrBridgeWindow _qrWindow;
+        private AssistantWindow _assistantWindow;
+        private WakeWordListener _wakeListener;
         private bool _isCapturingOcr;
         private HwndSource _hwndSource;
 
@@ -877,7 +880,7 @@ namespace AuraWidgets
             AddOverviewShortcut(scGrid, 2, "To Do", "Microsoft To Do", "\uE73A", "#2563EB", delegate() { LaunchMicrosoftToDo(); });
             AddOverviewShortcut(scGrid, 3, "Chrome", "Google Chrome", "\uE774", "#0284C7", delegate() { LaunchChrome(); });
             AddOverviewShortcut(scGrid, 4, "Dosya", "Dosya Gezgini", "\uE8B7", "#F59E0B", delegate() { StartProcess("explorer.exe", null); });
-            AddOverviewShortcut(scGrid, 5, "Ayar", "Windows Ayarları", "\uE713", "#475569", delegate() { StartProcess("ms-settings:", null); });
+            AddOverviewShortcut(scGrid, 5, "Asistan", "Aura Asistan (Sesli & Ekran — Alt+Shift+A)", "\uE720", "#EC4899", delegate() { OpenAssistant(false, null); });
             AddOverviewShortcut(scGrid, 6, "QR Aktar", "PC ↔ Telefon QR Köprüsü", "\uED14", "#0D9488", delegate() { OpenQrBridge(null); });
             AddOverviewShortcut(scGrid, 7, "OCR", "Ekran Metni Kopyala (Alt+Shift+S)", "\uE8C1", "#8B5CF6", delegate() { StartScreenOcrCapture(); });
             Grid.SetRow(scGrid, 1);
@@ -1843,6 +1846,8 @@ namespace AuraWidgets
             if (!IsPreviewRun)
             {
                 NativeDesktop.RegisterHotKey(hwnd, OcrHotkeyId, NativeDesktop.MOD_ALT | NativeDesktop.MOD_SHIFT, NativeDesktop.VK_S);
+                NativeDesktop.RegisterHotKey(hwnd, AssistantHotkeyId, NativeDesktop.MOD_ALT | NativeDesktop.MOD_SHIFT, NativeDesktop.VK_A);
+                StartOrSyncWakeListener();
             }
 
             _desktopWatcher = new NativeDesktop.DesktopForegroundWatcher(delegate()
@@ -1860,10 +1865,19 @@ namespace AuraWidgets
 
         private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == NativeDesktop.WM_HOTKEY && wParam.ToInt32() == OcrHotkeyId)
+            if (msg == NativeDesktop.WM_HOTKEY)
             {
-                StartScreenOcrCapture();
-                handled = true;
+                int id = wParam.ToInt32();
+                if (id == OcrHotkeyId)
+                {
+                    StartScreenOcrCapture();
+                    handled = true;
+                }
+                else if (id == AssistantHotkeyId)
+                {
+                    OpenAssistant(true, null);
+                    handled = true;
+                }
             }
             return IntPtr.Zero;
         }
@@ -1934,12 +1948,24 @@ namespace AuraWidgets
             if (!IsPreviewRun)
             {
                 try { NativeDesktop.UnregisterHotKey(GetHwnd(), OcrHotkeyId); } catch { }
+                try { NativeDesktop.UnregisterHotKey(GetHwnd(), AssistantHotkeyId); } catch { }
             }
             if (_hwndSource != null)
             {
                 try { _hwndSource.RemoveHook(WndProcHook); } catch { }
                 _hwndSource = null;
             }
+            if (_wakeListener != null)
+            {
+                try { _wakeListener.Stop(); } catch { }
+                _wakeListener = null;
+            }
+            if (_assistantWindow != null)
+            {
+                try { _assistantWindow.Close(); } catch { }
+                _assistantWindow = null;
+            }
+            TurkishTtsService.StopSpeaking();
             if (_qrWindow != null)
             {
                 try { _qrWindow.Close(); } catch { }
@@ -2571,6 +2597,125 @@ namespace AuraWidgets
             catch (Exception ex)
             {
                 NativeDesktop.AppendErrorLog("OpenQrBridge", ex);
+            }
+        }
+
+        public void SetWakeWordEnabled(bool enabled)
+        {
+            _settings.AssistantWakeWordEnabled = enabled;
+            if (_saveSettings != null) _saveSettings();
+            StartOrSyncWakeListener();
+            ShowCollapsedInfoToast("\uE720", enabled ? "\"Hey Google / Hey Aura\" açık" : "Sesli uyandırma kapalı");
+        }
+
+        private void StartOrSyncWakeListener()
+        {
+            try
+            {
+                if (_settings.AssistantWakeWordEnabled && !IsPreviewRun)
+                {
+                    if (_wakeListener == null) _wakeListener = new WakeWordListener();
+                    if (!_wakeListener.IsRunning)
+                    {
+                        _wakeListener.Start(delegate(string cmd)
+                        {
+                            if (Dispatcher != null)
+                            {
+                                Dispatcher.BeginInvoke(new Action(delegate()
+                                {
+                                    OpenAssistant(string.IsNullOrWhiteSpace(cmd), cmd);
+                                }));
+                            }
+                        });
+                    }
+                    if (_assistantWindow == null) _wakeListener.Resume();
+                }
+                else if (_wakeListener != null)
+                {
+                    _wakeListener.Stop();
+                }
+            }
+            catch (Exception ex)
+            {
+                NativeDesktop.AppendErrorLog("StartOrSyncWakeListener", ex);
+            }
+        }
+
+        public void OpenAssistant(bool startListening, string initialPrompt)
+        {
+            try
+            {
+                if (_wakeListener != null) _wakeListener.Pause();
+
+                if (_assistantWindow != null)
+                {
+                    _assistantWindow.Activate();
+                    _assistantWindow.StartExternalQuery(startListening, initialPrompt);
+                    return;
+                }
+
+                AssistantCommandContext ctx = new AssistantCommandContext
+                {
+                    StartOcr = delegate() { StartScreenOcrCapture(); },
+                    OpenQrBridge = delegate(string txt) { OpenQrBridge(txt); },
+                    AppendQuickNote = delegate(string txt)
+                    {
+                        if (string.IsNullOrWhiteSpace(txt)) return;
+                        string cur = _noteBox.Text ?? "";
+                        string next = string.IsNullOrWhiteSpace(cur) ? txt : (cur.TrimEnd() + "\r\n• " + txt);
+                        _noteBox.Text = next;
+                        _settings.QuickNote = next;
+                        if (_saveSettings != null) _saveSettings();
+                        UpdateNotePlaceholderAndCount();
+                    },
+                    TriggerOptimize = async delegate()
+                    {
+                        await TriggerOptimizeAllAsync();
+                        return new OptimizeReport { SummaryText = "Sistem RAM ve önbellek optimizasyonu tamamlandı." };
+                    },
+                    TriggerWallpaperChange = async delegate()
+                    {
+                        await ApplyWeatherWallpaperAsync(null, true);
+                    },
+                    GetWeatherSummary = delegate()
+                    {
+                        if (_latestWeather == null) return "Hava durumu bilgisi henüz güncellenmedi.";
+                        return string.Format("{0}: {1}°C (hissedilen {2}°C), {3}, yağmur olasılığı %{4}.",
+                            _latestWeather.CityName, _latestWeather.Temperature, _latestWeather.ApparentTemperature,
+                            _latestWeather.ConditionText, _latestWeather.RainProbability);
+                    },
+                    GetSystemStatsSummary = delegate()
+                    {
+                        if (_lastStats == null) return "Sistem verileri henüz toplanmadı.";
+                        return string.Format("CPU %{0}, RAM %{1} (boş {2:F1} GB), Disk C %{3} ({4:F0} GB boş).",
+                            _lastStats.CpuPercent, _lastStats.RamPercent, _lastStats.RamFreeGb,
+                            _lastStats.DiskPercent, _lastStats.DiskFreeGb);
+                    },
+                    ShowToast = delegate(string g, string m) { ShowCollapsedInfoToast(g, m); },
+                    LaunchSpotify = delegate() { LaunchSpotify(); },
+                    LaunchChrome = delegate() { LaunchChrome(); },
+                    LaunchToDo = delegate() { LaunchMicrosoftToDo(); }
+                };
+
+                _assistantWindow = new AssistantWindow(_settings, _palette, ctx, _saveSettings, delegate(bool wakeEnabled)
+                {
+                    SetWakeWordEnabled(wakeEnabled);
+                });
+                _assistantWindow.Closed += delegate(object s, EventArgs e)
+                {
+                    _assistantWindow = null;
+                    if (_wakeListener != null && _settings.AssistantWakeWordEnabled)
+                    {
+                        _wakeListener.Resume();
+                    }
+                };
+                _assistantWindow.Show();
+                _assistantWindow.Activate();
+                _assistantWindow.StartExternalQuery(startListening, initialPrompt);
+            }
+            catch (Exception ex)
+            {
+                NativeDesktop.AppendErrorLog("OpenAssistant", ex);
             }
         }
 

@@ -76,6 +76,10 @@ namespace AuraWidgets
         public string LastWallpaperPath { get; set; }
         public string OriginalWallpaperPath { get; set; }
         public List<string> RecentWallpaperIds { get; set; }
+        public string AssistantGeminiApiKey { get; set; }
+        public bool AssistantVoiceReply { get; set; }
+        public bool AssistantWakeWordEnabled { get; set; }
+        public bool AssistantAutoScanScreen { get; set; }
 
         public AppSettings()
         {
@@ -106,6 +110,10 @@ namespace AuraWidgets
             LastWallpaperPath = "";
             OriginalWallpaperPath = "";
             RecentWallpaperIds = new List<string>();
+            AssistantGeminiApiKey = "";
+            AssistantVoiceReply = true;
+            AssistantWakeWordEnabled = false;
+            AssistantAutoScanScreen = false;
         }
 
         public static AppSettings CreateDefault()
@@ -346,6 +354,7 @@ namespace AuraWidgets
                     if (loaded.LastWallpaperCategory == null) loaded.LastWallpaperCategory = "";
                     if (loaded.LastWallpaperPath == null) loaded.LastWallpaperPath = "";
                     if (loaded.OriginalWallpaperPath == null) loaded.OriginalWallpaperPath = "";
+                    if (loaded.AssistantGeminiApiKey == null) loaded.AssistantGeminiApiKey = "";
                     if (!string.Equals(loaded.WallpaperScheduleMode, "Hourly", StringComparison.Ordinal) &&
                         !string.Equals(loaded.WallpaperScheduleMode, "WeatherChange", StringComparison.Ordinal) &&
                         !string.Equals(loaded.WallpaperScheduleMode, "Daily", StringComparison.Ordinal))

@@ -41,6 +41,7 @@ namespace AuraWidgets
         public const uint MOD_SHIFT = 0x0004;
         public const int WM_HOTKEY = 0x0312;
         public const uint VK_S = 0x53;
+        public const uint VK_A = 0x41;
 
         public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
